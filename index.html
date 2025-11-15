@@ -1,0 +1,236 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>AI Group Chat — Extended</title>
+  <style>
+    body{font-family:Arial;height:100vh;margin:0;background:#071423;color:#e6eef8;display:flex}
+    .left{width:340px;padding:16px;background:#081022;overflow:auto}
+    .main{flex:1;display:flex;flex-direction:column}
+    .msgList{flex:1;overflow:auto;padding:16px}
+    .composer{display:flex;padding:12px;gap:8px;background:#061221}
+    .bubble{background:#0b1320;padding:10px;border-radius:10px;margin-bottom:8px;max-width:70%}
+    .small{font-size:12px;color:#9aa9bf}
+    .button{background:#38bdf8;border:none;padding:8px 10px;border-radius:8px;color:#072034}
+    .ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:6px 10px;border-radius:8px;color:#94a3b8}
+    .peer{padding:6px;border-radius:6px;background:#061827;margin-bottom:6px}
+    video{width:100%;border-radius:8px;background:#000}
+  </style>
+</head>
+<body>
+  <div class="left">
+    <h3>Account & Room</h3>
+    <div>
+      <input id="email" placeholder="Email" style="width:100%;padding:8px;margin-bottom:8px"/><br/>
+      <input id="password" type="password" placeholder="Password" style="width:100%;padding:8px;margin-bottom:8px"/><br/>
+      <input id="dispName" placeholder="Display name (optional)" style="width:100%;padding:8px;margin-bottom:8px"/><br/>
+      <div style="display:flex;gap:8px">
+        <button id="registerBtn" class="button">Register</button>
+        <button id="loginBtn" class="ghost">Login</button>
+      </div>
+    </div>
+    <hr/>
+    <div>
+      <input id="roomName" placeholder="Room name / id" style="width:100%;padding:8px;margin-bottom:8px"/><br/>
+      <div style="display:flex;gap:8px">
+        <button id="createRoom" class="button">Create</button>
+        <button id="joinRoom" class="ghost">Join</button>
+      </div>
+      <div style="margin-top:8px">
+        <input id="inviteLink" style="width:100%;padding:8px" readonly/>
+      </div>
+    </div>
+    <hr/>
+    <div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><strong>Peers</strong><span id="peerCount" class="small">0</span></div>
+      <div id="peers"></div>
+    </div>
+    <hr/>
+    <div>
+      <button id="startCall" class="button">Start Call (multi-peer)</button>
+      <button id="endCall" class="ghost">End Call</button>
+      <video id="localVid" autoplay muted playsinline style="margin-top:8px"></video>
+    </div>
+    <hr/>
+    <div><strong>Admin</strong>
+      <div id="adminArea"></div>
+    </div>
+  </div>
+
+  <div class="main">
+    <div style="padding:12px;background:#051233;display:flex;justify-content:space-between;align-items:center">
+      <div><div id="roomTitle" style="font-weight:700">Not joined</div><div id="subTitle" class="small">—</div></div>
+      <div><div id="presenceCount" class="small">0 online</div></div>
+    </div>
+
+    <div id="msgs" class="msgList"></div>
+
+    <div class="composer">
+      <textarea id="text" style="flex:1;padding:8px;height:52px;border-radius:8px" placeholder="Type or /ai ..."></textarea>
+      <input id="file" type="file" style="display:none"/>
+      <button id="attach" class="ghost">Attach</button>
+      <button id="send" class="button">Send</button>
+    </div>
+  </div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+(async ()=> {
+  const socket = io();
+  let currentRoom = null;
+  let localUser = null;
+  const peers = {}; // pc per remoteSocketId
+  const userId = localStorage.getItem('userId') || Math.random().toString(36).slice(2,10);
+  localStorage.setItem('userId', userId);
+  const email = document.getElementById('email'), password=document.getElementById('password'), dispName=document.getElementById('dispName');
+  const registerBtn=document.getElementById('registerBtn'), loginBtn=document.getElementById('loginBtn');
+  const createRoom=document.getElementById('createRoom'), joinRoom=document.getElementById('joinRoom');
+  const roomName=document.getElementById('roomName'), inviteLink=document.getElementById('inviteLink');
+  const peersEl=document.getElementById('peers'), peerCount=document.getElementById('peerCount');
+  const startCall=document.getElementById('startCall'), endCall=document.getElementById('endCall'), localVid=document.getElementById('localVid');
+  const adminArea=document.getElementById('adminArea');
+  const msgs=document.getElementById('msgs'), text=document.getElementById('text'), send=document.getElementById('send');
+  const presenceCount=document.getElementById('presenceCount'), roomTitle=document.getElementById('roomTitle'), subTitle=document.getElementById('subTitle');
+
+  function addMessage(m){
+    const div = document.createElement('div');
+    div.id = 'msg-'+m.id;
+    div.innerHTML = `<div class="small">${m.user_name || m.name} · ${new Date(m.timestamp).toLocaleTimeString()}</div><div class="bubble">${m.text||''}${m.attachments?'<div><img src="'+m.attachments+'" style="max-width:220px;border-radius:8px"/></div>':''}</div>`;
+    msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
+  }
+
+  // Auth
+  registerBtn.onclick = async ()=>{
+    const res=await fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ name: dispName.value, email: email.value, password: password.value })});
+    const j=await res.json();
+    if(j.ok){ localUser={id:j.id,name:j.name}; alert('Registered'); }
+    else alert(j.error||'Error');
+  };
+  loginBtn.onclick = async ()=>{
+    const res=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ email: email.value, password: password.value })});
+    const j=await res.json();
+    if(j.ok){ localUser={id:j.id,name:j.name,role:j.role}; alert('Logged in: '+j.name); renderAdmin(); }
+    else alert(j.error||'Invalid');
+  };
+
+  // Rooms
+  createRoom.onclick = async ()=>{
+    const r = await fetch('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ name: roomName.value })});
+    const j = await r.json(); roomName.value = j.id; inviteLink.value = location.origin + '/?room=' + j.id; alert('Room created: '+j.id);
+  };
+  joinRoom.onclick = async ()=>{
+    const rid = roomName.value || 'lobby';
+    currentRoom = rid;
+    roomTitle.textContent = 'Room: ' + rid;
+    inviteLink.value = location.origin + '/?room=' + rid;
+    const r = await fetch('/api/rooms/' + rid);
+    if(!r.ok) return alert('Room not found');
+    const data = await r.json();
+    msgs.innerHTML=''; (data.messages||[]).forEach(m=>addMessage(m));
+    socket.emit('join', { roomId: rid, userId, name: dispName.value || email.value || 'Anon' });
+  };
+
+  send.onclick = async ()=>{
+    if(!currentRoom) return alert('Join a room');
+    const id = 'msg-'+Date.now()+'-'+Math.random().toString(36).slice(2,6);
+    const payload = { id, roomId: currentRoom, userId, name: dispName.value || email.value || 'Anon', text: text.value, timestamp: Date.now() };
+    // ai command
+    if(payload.text.startsWith('/ai ')){
+      const prompt = payload.text.slice(4);
+      const r = await fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ prompt })});
+      const j = await r.json();
+      const aiMsg = { id: 'ai-'+Date.now(), roomId: currentRoom, userId: 'ai-bot', name: 'GroupAI', text: j.reply||j.error, timestamp: Date.now() };
+      socket.emit('sendMessage', aiMsg); text.value=''; return;
+    }
+    socket.emit('sendMessage', payload); text.value='';
+  };
+
+  // socket handlers
+  socket.on('init', messages => { msgs.innerHTML=''; messages.forEach(m=>addMessage(m)); });
+  socket.on('message', m => addMessage(m));
+  socket.on('presence', users => { presenceCount.textContent = (users||[]).length + ' online'; });
+  socket.on('peers', peersList => {
+    // peersList = [{socketId, userId, name, role}]
+    peersEl.innerHTML=''; peerCount.textContent = peersList.length;
+    peersList.forEach(p=>{
+      const d = document.createElement('div'); d.className='peer'; d.id='peer-'+p.socketId;
+      d.innerHTML = `<div><strong>${p.name}</strong> <span class="small">(${p.role||'member'})</span></div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <button class="ghost" onclick="startPeerCall('${p.socketId}')">Call</button>
+          <button class="ghost" onclick="kickPeer('${p.userId}')">Kick</button>
+        </div>`;
+      peersEl.appendChild(d);
+    });
+  });
+
+  socket.on('peer-joined', p => {
+    const d = document.createElement('div'); d.className='peer'; d.id='peer-'+p.socketId; d.innerHTML = `<div><strong>${p.name}</strong> <span class="small">(${p.role})</span></div>`; peersEl.appendChild(d);
+    peerCount.textContent = peersEl.children.length;
+  });
+  socket.on('peer-left', ({ socketId })=> { const el = document.getElementById('peer-'+socketId); if(el) el.remove(); peerCount.textContent = peersEl.children.length; });
+
+  socket.on('webrtc-offer', async ({ fromSocket, offer, meta })=>{
+    // create pc and answer
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'turn:'+ (location.hostname || 'turn') +':3478', username: 'turnuser', credential: 'turnpass' }] });
+    peers[fromSocket] = pc;
+    pc.onicecandidate = e => { if(e.candidate) socket.emit('webrtc-ice', { toSocketId: fromSocket, candidate: e.candidate }); };
+    pc.ontrack = e => { /* in real app attach remote streams */ };
+    const stream = await navigator.mediaDevices.getUserMedia({ audio:true, video:true }).catch(()=>null);
+    if(stream) stream.getTracks().forEach(t=>pc.addTrack(t, stream));
+    await pc.setRemoteDescription(offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    socket.emit('webrtc-answer', { toSocketId: fromSocket, answer });
+  });
+
+  socket.on('webrtc-answer', ({ fromSocket, answer })=> { const pc = peers[fromSocket]; if(pc) pc.setRemoteDescription(answer); });
+  socket.on('webrtc-ice', ({ fromSocket, candidate })=> { const pc = peers[fromSocket] || peers['local']; if(pc && candidate) pc.addIceCandidate(candidate).catch(()=>{}); });
+
+  // admin actions
+  socket.on('adminAction', ({ action, targetUserId })=> {
+    if(action === 'kick' && targetUserId === userId) alert('You were kicked by admin');
+  });
+
+  // helper functions exposed to window for simple buttons
+  window.startPeerCall = async (targetSocketId) => {
+    // create pc and send offer to target
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'turn:'+ (location.hostname || 'turn') +':3478', username: 'turnuser', credential: 'turnpass' }] });
+    peers[targetSocketId] = pc;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio:true, video:true });
+    localVid.srcObject = stream;
+    stream.getTracks().forEach(t=>pc.addTrack(t, stream));
+    pc.onicecandidate = e => { if(e.candidate) socket.emit('webrtc-ice', { toSocketId: targetSocketId, candidate: e.candidate }); };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    socket.emit('webrtc-offer', { toSocketId: targetSocketId, offer, meta: { fromUserId: userId } });
+    alert('Offer sent to peer');
+  };
+
+  window.kickPeer = (targetUserId) => {
+    if(!currentRoom) return alert('Join room');
+    fetch('/api/rooms/'+currentRoom+'/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ action:'kick', targetId: targetUserId })});
+    // also emit via socket for immediate effect
+    socket.emit('admin-kick', { roomId: currentRoom, targetUserId });
+  };
+
+  // render admin area if logged in and admin
+  function renderAdmin(){
+    adminArea.innerHTML = '';
+    if(localUser && localUser.role === 'admin'){
+      const b = document.createElement('button'); b.className='button'; b.textContent='Show users'; b.onclick = async ()=>{
+        const r = await fetch('/api/rooms/'+(currentRoom||'lobby')); const j = await r.json();
+        alert('Users and messages loaded (see console)'); console.log(j);
+      };
+      adminArea.appendChild(b);
+    }
+  }
+
+  // small helpers: auto join from ?room
+  const params = new URLSearchParams(location.search);
+  if(params.get('room')) roomName.value = params.get('room');
+
+})();
+</script>
+</body>
+</html>
